@@ -547,14 +547,21 @@ func TestArithHelpers(t *testing.T) {
 
 // FuzzList asserts the parser never panics on arbitrary input.
 func FuzzList(f *testing.F) {
-	f.Add([]byte(newGPT().build()), int64(64*1024*1024))
+	// A built image is the whole 64 MiB device, and the fuzzing engine
+	// refuses any value above its 100 MiB shared memory once encoded (a
+	// 64 MiB []byte encodes to 256 MiB), so it panicked while gathering the
+	// baseline coverage. Seed with the image's head instead: the protective
+	// MBR, the header and the entry array all lie in its first sectors, and
+	// the device size still says 64 MiB.
+	head := func(b byteReaderAt) []byte { return []byte(b)[:64*1024] }
+	f.Add(head(newGPT().build()), int64(64*1024*1024))
 	// malformed seeds
 	bad := newGPT()
 	bad.entrySize = 0xFFFFFFFF
-	f.Add([]byte(bad.build()), int64(64*1024*1024))
+	f.Add(head(bad.build()), int64(64*1024*1024))
 	bad2 := newGPT()
 	bad2.numParts = 0xFFFFFFFF
-	f.Add([]byte(bad2.build()), int64(64*1024*1024))
+	f.Add(head(bad2.build()), int64(64*1024*1024))
 	f.Add([]byte("EFI PART truncated header...."), int64(1<<20))
 	mbr := make([]byte, 512)
 	mbr[510] = 0x55
