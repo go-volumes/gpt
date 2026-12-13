@@ -278,7 +278,8 @@ func TestListGPT_LengthOverflow(t *testing.T) {
 }
 
 func TestListGPT_ZeroEndLBA(t *testing.T) {
-	// endLBA < startLBA → length stays 0, partition still valid
+	// endLBA < startLBA → Length 0 ("size unknown", documented on
+	// Partition.Length), partition still listed; never clamped to the device.
 	b := newGPT()
 	b.numParts = 1
 	b.entries = gptEntry(b.entrySize, LinuxFilesystemGUID, 2048, 0, "z")

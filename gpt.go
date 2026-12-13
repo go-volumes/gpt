@@ -88,7 +88,9 @@ type Partition struct {
 	// StartOffset is the partition's first byte from the device start.
 	StartOffset int64
 	// Length is the partition size in bytes. For MBR it is derived from the
-	// 32-bit sector count; it may be 0 if the on-disk count was 0.
+	// 32-bit sector count; it may be 0 if the on-disk count was 0. For GPT it
+	// is 0 when the entry's ending LBA is below its starting LBA. A Length of
+	// 0 means "size unknown", not "empty": do not use it as a write bound.
 	Length int64
 	// TypeGUID is the GPT partition type GUID in on-disk ("wire") byte order.
 	// Zero for MBR partitions.
@@ -235,8 +237,11 @@ func listGPT(r io.ReaderAt, deviceSize int64) ([]Partition, error) {
 			return nil, fmt.Errorf("%w: partition %d start LBA %d out of range",
 				ErrMalformed, i, startLBA)
 		}
-		// endLBA is inclusive; length = (end-start+1) sectors. Tolerate a
-		// zero/!plausible end by clamping the partition to the device.
+		// endLBA is inclusive; length = (end-start+1) sectors. An end before
+		// the start (zero, or implausible) is tolerated and reported as
+		// Length 0: the size is unknown, and inventing one -- the rest of the
+		// device, say -- would claim bytes that may belong to other
+		// partitions. Callers that need an extent must treat 0 as unknown.
 		var length int64
 		if endLBA >= startLBA {
 			sectors, ok := add64(int64(endLBA-startLBA), 1)
