@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("U\xaa")
+int64(1024)
+int(0)
+uint64(1)
+uint32(255)
+uint32(63)

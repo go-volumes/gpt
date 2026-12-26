@@ -33,6 +33,9 @@ jobs:
         run: CGO_ENABLED=0 go build ./...
       - name: Vet
         run: go vet ./...
+      - name: Test on 32 bits
+        if: matrix.arch == 'amd64'
+        run: CGO_ENABLED=0 GOARCH=386 go test -count=1 ./...
       - name: Test (with coverage gate)
         run: |
           set -euo pipefail
