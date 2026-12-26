@@ -99,10 +99,39 @@ func TestGrowMBRNoChange(t *testing.T) {
 	if err != nil || plan.Changed() {
 		t.Fatalf("plan %+v, %v", plan, err)
 	}
-	for _, p := range []MBRGrowth{plan, {}} {
-		if err := p.Apply(d); err != nil || d.writes != nil {
-			t.Fatalf("Apply: %v, writes %v", err, d.writes)
+	if err := plan.Apply(d); err != nil || d.writes != nil {
+		t.Fatalf("Apply: %v, writes %v", err, d.writes)
+	}
+}
+
+// Writing the sector of a plan that has none would zero the MBR.
+func TestGrowMBRApplyUnplanned(t *testing.T) {
+	d := newDisk(openbsd)
+	before := bytes.Clone(d.b)
+	half := MBRGrowth{OldSectors: 10, NewSectors: 20}
+	half.sector[510] = 0x55
+	for _, p := range []MBRGrowth{{}, {OldSectors: 10, NewSectors: 20}, half} {
+		if err := p.Apply(d); !errors.Is(err, ErrUnplanned) || !errors.Is(err, ErrGPT) {
+			t.Fatalf("Apply: %v", err)
 		}
+	}
+	if d.writes != nil || !bytes.Equal(d.b, before) {
+		t.Fatalf("writes %v", d.writes)
+	}
+}
+
+func TestGrowMBRNilReader(t *testing.T) {
+	if _, err := PlanGrowMBR(nil, 2000*SectorSize, 0, 1000, Geometry{}); !errors.Is(err, ErrMalformed) {
+		t.Fatal(err)
+	}
+}
+
+// Every run after the first growth: the partition already ends where the
+// device does, which is not an error.
+func TestGrowMBRAlreadyAtDeviceEnd(t *testing.T) {
+	plan, err := PlanGrowMBR(newDisk(openbsd), 1064*SectorSize, 0, 1000, Geometry{})
+	if err != nil || plan.Changed() {
+		t.Fatalf("plan %+v, %v", plan, err)
 	}
 }
 
@@ -149,6 +178,8 @@ func TestGrowMBRRefusals(t *testing.T) {
 		{"half signature", noSig0, size, 0, 1500, ErrNoTable},
 		{"GPT header", gptHeader, size, 0, 1500, ErrGPTDisk},
 		{"protective", newDisk(openbsd, slot{typ: 0xEE, start: 1, size: 1}), size, 0, 1500, ErrGPTDisk},
+		{"protective in slot 3", newDisk(openbsd, slot{}, slot{}, slot{typ: 0xEE, start: 1, size: 1}), size, 0, 1500, ErrGPTDisk},
+		{"overlap zero size at the same start", newDisk(openbsd, slot{typ: 0x83, start: 64}), size, 0, 1500, ErrOverlap},
 		{"bad status", newDisk(openbsd, slot{status: 0x12}), size, 0, 1500, ErrMalformed},
 		{"unused slot", newDisk(openbsd), size, 1, 1500, ErrNotFound},
 		{"extended 05", newDisk(slot{typ: 0x05, start: 64, size: 10}), size, 0, 1500, ErrExtended},

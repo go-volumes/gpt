@@ -24,6 +24,8 @@ var (
 	ErrTooLarge = fmt.Errorf("%w: partition would not fit 32-bit sector numbers", ErrGPT)
 	// ErrOverlap means the grown partition would overlap another entry.
 	ErrOverlap = fmt.Errorf("%w: partitions would overlap", ErrGPT)
+	// ErrUnplanned means an [MBRGrowth] that [PlanGrowMBR] did not return.
+	ErrUnplanned = fmt.Errorf("%w: growth was not planned", ErrGPT)
 )
 
 const (
@@ -66,9 +68,14 @@ func (g MBRGrowth) Changed() bool { return g.NewSectors != g.OldSectors }
 // Apply writes sector 0 with the enlarged entry, as one aligned write of
 // [SectorSize] bytes. Only the entry's size and ending CHS address differ from
 // the sector [PlanGrowMBR] read. It writes nothing when the plan changes
-// nothing, including for the zero MBRGrowth. The caller is responsible for the
-// disk not having changed since the plan was made, and for syncing w.
+// nothing. A value that [PlanGrowMBR] did not return (the zero MBRGrowth, one
+// built by hand, one decoded from a serialised form) carries no sector and is
+// refused with [ErrUnplanned]. The caller is responsible for the disk not
+// having changed since the plan was made, and for syncing w.
 func (g MBRGrowth) Apply(w io.WriterAt) error {
+	if g.sector[510] != 0x55 || g.sector[511] != 0xAA {
+		return ErrUnplanned
+	}
 	if !g.Changed() {
 		return nil
 	}
@@ -84,6 +91,14 @@ func (g MBRGrowth) Apply(w io.WriterAt) error {
 // current size is valid and yields a plan that changes nothing.
 //
 // Reads are whole, aligned sectors, so r may be a raw disk device.
+//
+// Sectors are assumed to be [SectorSize] (512) bytes, which cannot be detected
+// here: the caller checks the device's logical sector size first, or the bound
+// taken from deviceSize is wrong on a disk with larger sectors.
+//
+// An MBR holds 32-bit sector numbers, so nothing can end past 2 TiB. A larger
+// newSectors is refused with [ErrTooLarge], never reduced: a caller growing to
+// the end of a larger disk caps it at math.MaxUint32 minus the start.
 func PlanGrowMBR(r io.ReaderAt, deviceSize int64, index int, newSectors uint64, geo Geometry) (MBRGrowth, error) {
 	var plan MBRGrowth
 	if index < 0 || index > 3 {
@@ -91,6 +106,9 @@ func PlanGrowMBR(r io.ReaderAt, deviceSize int64, index int, newSectors uint64, 
 	}
 	if deviceSize < 2*SectorSize {
 		return MBRGrowth{}, fmt.Errorf("%w: device of %d bytes", ErrNoTable, deviceSize)
+	}
+	if r == nil {
+		return MBRGrowth{}, fmt.Errorf("%w: no reader", ErrMalformed)
 	}
 	s := plan.sector[:]
 	if _, err := r.ReadAt(s, 0); err != nil {

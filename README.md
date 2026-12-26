@@ -65,3 +65,9 @@ Refused, each with its own error: a GPT header or protective `0xEE` entry, an
 extended partition, a shrink, an end beyond the device or beyond 32-bit sector
 numbers, an overlap with another entry, an unused or malformed entry. Growing a
 GPT partition, and the filesystem inside any partition, are out of scope.
+
+`Apply` takes only a plan that `PlanGrowMBR` returned: a zero, hand-built or
+decoded `MBRGrowth` is refused with `ErrUnplanned`. Sectors are assumed to be
+512 bytes; check the device's sector size before calling. An MBR cannot reach
+past 2 TiB and a larger request is refused, not reduced: on a larger disk, cap
+the new size at `math.MaxUint32 - start`.
