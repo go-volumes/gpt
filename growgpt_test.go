@@ -422,6 +422,9 @@ func TestGrowGPTRefusals(t *testing.T) {
 		}, 0, GrowToEnd, ErrCorrupt},
 		{"index negative", func(*memDisk) {}, -1, GrowToEnd, ErrNotFound},
 		{"index high", func(*memDisk) {}, testEntries, GrowToEnd, ErrNotFound},
+		// An index outside the table is refused before the entries are judged.
+		{"index negative, overlap", both(func(a []byte) { copy(a[128:256], a[:128]); a[128+32], a[128+40] = 59, 70 }), -1, GrowToEnd, ErrNotFound},
+		{"index high, overlap", both(func(a []byte) { copy(a[128:256], a[:128]); a[128+32], a[128+40] = 59, 70 }), testEntries, GrowToEnd, ErrNotFound},
 		{"unused", func(*memDisk) {}, 1, GrowToEnd, ErrNotFound},
 		{"entry before usable", both(func(a []byte) { a[32] = 9 }), 0, GrowToEnd, ErrMalformed},
 		{"entry inverted", both(func(a []byte) { a[40] = 39 }), 0, GrowToEnd, ErrMalformed},
@@ -471,9 +474,12 @@ func TestGrowGPTLastUsableNeverMovesBack(t *testing.T) {
 		binary.LittleEndian.PutUint64(h[72:], 2)
 		binary.LittleEndian.PutUint32(h[88:], crc32.ChecksumIEEE(d.b[2*512:][:testEntries*128]))
 	})
-	_, err := PlanGrow(d, int64(len(d.b)), 512, 0, GrowToEnd)
-	if !errors.Is(err, ErrCorrupt) {
-		t.Fatal(err)
+	// The disk is what is refused, whatever size was asked for.
+	for _, sectors := range []uint64{GrowToEnd, 1} {
+		_, err := PlanGrow(d, int64(len(d.b)), 512, 0, sectors)
+		if !errors.Is(err, ErrCorrupt) {
+			t.Fatal(sectors, err)
+		}
 	}
 }
 
