@@ -22,6 +22,15 @@ func detach(t *testing.T, md string) {
 	run(t, "mdconfig", "-d", "-u", md)
 }
 
+// rows returns the lines of out with their fields separated by one space.
+func rows(out string) []string {
+	var r []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		r = append(r, strings.Join(strings.Fields(line), " "))
+	}
+	return r
+}
+
 func TestFreeBSD(t *testing.T) {
 	needVM(t)
 	for _, ss := range []int{512, 4096} {
@@ -58,8 +67,10 @@ func TestFreeBSD(t *testing.T) {
 			}
 			// Only the size of the second partition differs.
 			want2 := strconv.FormatUint(g.NewSectors, 10)
-			old := strings.Split(strings.TrimSpace(before), "\n")
-			now := strings.Split(strings.TrimSpace(run(t, "gpart", "backup", md)), "\n")
+			// gpart(8) pads its columns to the widest value, so the fields are
+			// compared, not the lines.
+			old := rows(before)
+			now := rows(run(t, "gpart", "backup", md))
 			if len(old) != 3 || len(now) != 3 || old[0] != now[0] || old[1] != now[1] {
 				t.Fatalf("table changed:\n%q\n%q", old, now)
 			}

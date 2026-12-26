@@ -96,9 +96,11 @@ func TestNetBSD(t *testing.T) {
 func TestNetBSDHybrid(t *testing.T) {
 	needVM(t)
 	img := image(t)
-	run(t, "gpt", "-H", img, "create", "-p", "16")
-	run(t, "gpt", "-H", img, "add", "-b", "32768", "-s", "65536", "-l", "EFI", "-t", "efi")
-	run(t, "gpt", "-H", img, "add", "-b", "98304", "-l", "netbsd-root", "-t", "ffs")
+	// gpt(8) takes the device last; mkimage's "device command" order is that
+	// of the build host's nbgpt.
+	run(t, "gpt", "-H", "create", "-p", "16", img)
+	run(t, "gpt", "-H", "add", "-b", "32768", "-s", "65536", "-l", "EFI", "-t", "efi", img)
+	run(t, "gpt", "-H", "add", "-b", "98304", "-l", "netbsd-root", "-t", "ffs", img)
 	run(t, "fdisk", "-f", "-g", "-u", "-0", "-a", "-s", "12/32768/65536", "-F", img)
 	run(t, "fdisk", "-f", "-g", "-u", "-3", "-s", "238/1/32767", "-F", img)
 	run(t, "fdisk", "-F", img)
@@ -117,7 +119,7 @@ func TestNetBSDHybrid(t *testing.T) {
 	if !bytes.Equal(mbr(), before) {
 		t.Fatalf("hybrid MBR changed:\n%x\n%x", before[446:], mbr()[446:])
 	}
-	out := run(t, "gpt", "-H", img, "show")
+	out := run(t, "gpt", "-H", "show", img)
 	clean(t, out)
 	if !strings.Contains(out, strconv.FormatUint(g.NewSectors, 10)) {
 		t.Fatal("gpt(8) does not show the new size")
