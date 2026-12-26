@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, feat/mbr-grow]
 
 permissions:
   contents: read
@@ -33,6 +33,12 @@ jobs:
         run: CGO_ENABLED=0 go build ./...
       - name: Vet
         run: go vet ./...
+      - name: Vet the VM tests
+        if: matrix.arch == 'amd64'
+        run: |
+          set -e
+          GOOS=freebsd go vet ./...
+          GOOS=netbsd go vet ./...
       - name: Test on 32 bits
         if: matrix.arch == 'amd64'
         run: CGO_ENABLED=0 GOARCH=386 go test -count=1 ./...
@@ -44,6 +50,40 @@ jobs:
           echo "Total coverage: ${total}% (floor ${COVERAGE_FLOOR}%)"
           awk -v c="$total" -v m="$COVERAGE_FLOOR" 'BEGIN { exit (c+0 >= m+0) ? 0 : 1 }' \
             || { echo "Coverage ${total}% below floor ${COVERAGE_FLOOR}%"; exit 1; }
+
+  # The systems' own tools judge the grown tables, on real kernels.
+  bsd:
+    name: ${{ matrix.os }} (${{ matrix.device }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: freebsd
+            version: '14.3'
+            device: md
+          - os: netbsd
+            version: '10.1'
+            device: vnd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+      - name: Cross-compile the test binary
+        run: CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=amd64 go test -c -o gpt.test .
+      - name: Start the VM
+        uses: cross-platform-actions/action@v1.9.0
+        with:
+          operating_system: ${{ matrix.os }}
+          architecture: x86-64
+          version: ${{ matrix.version }}
+          sync_files: runner-to-vm
+      - name: Run on ${{ matrix.os }}
+        shell: cpa.sh {0}
+        run: |
+          set -e
+          sudo ./gpt.test -test.v -vm
 
   emulated:
     name: emulated (${{ matrix.arch }})
