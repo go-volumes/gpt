@@ -158,11 +158,23 @@ func (d *memDisk) valid(t testing.TB, lba uint64) bool {
 	return c.valid()
 }
 
-// survivor reports whether one valid header and array can still be found where
-// a recovery tool looks: sector 1, the sector it names, or the last one.
-func (d *memDisk) survivor(t testing.TB, oldAlt uint64) bool {
+// survivor reports whether FreeBSD (g_part_gpt.c), the strictest reader, finds
+// a valid copy: the primary; failing that the backup where a self-consistent
+// primary header names it, and in the last sector only when that header is
+// itself bad.
+func (d *memDisk) survivor(t testing.TB) bool {
 	t.Helper()
-	return d.valid(t, 1) || d.valid(t, oldAlt) || d.valid(t, d.end())
+	if d.valid(t, 1) {
+		return true
+	}
+	c, err := (device{r: d.clone(), ss: d.ss, sectors: d.end() + 1}).copyAt(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c != nil {
+		return d.valid(t, c.hdr.alt)
+	}
+	return d.valid(t, d.end())
 }
 
 func grow(t testing.TB, d *memDisk, index int, sectors uint64) Growth {
@@ -193,7 +205,7 @@ func TestGrowGPT(t *testing.T) {
 			g.NewSectors != want.NewSectors || g.OldBackupLBA != 99 || g.NewBackupLBA != 199 {
 			t.Fatalf("plan %+v, want %+v", g, want)
 		}
-		if !d.valid(t, 1) || !d.valid(t, 199) || d.syncs != 5 {
+		if !d.valid(t, 1) || !d.valid(t, 199) || d.syncs != 6 {
 			t.Fatalf("invalid table, %d syncs", d.syncs)
 		}
 		le := binary.LittleEndian
@@ -319,7 +331,7 @@ func TestGrowGPTInterrupted(t *testing.T) {
 					if err := plan.Apply(d); !errors.Is(err, io.ErrClosedPipe) || !errors.Is(err, ErrGPT) {
 						t.Fatal(err)
 					}
-					if !d.survivor(t, g.OldBackupLBA) {
+					if !d.survivor(t) {
 						t.Fatalf("%s ss=%d write %d torn %d: no valid copy", c.name, ss, failAt, torn)
 					}
 					again, err := PlanGrow(d, int64(len(d.b)), ss, c.index, c.sectors)
@@ -349,7 +361,7 @@ func halfDone(t *testing.T) *memDisk {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.failAt, d.torn = 3, 1
+	d.failAt, d.torn = 4, 1 // the primary entry array
 	if err := g.Apply(d); err == nil {
 		t.Fatal("no failure")
 	}

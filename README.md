@@ -99,17 +99,31 @@ of the chosen entry, both CRCs, and the size of the `0xEE` entry of the MBR.
 Hybrid MBRs are accepted (NetBSD arm64 images have a FAT entry first and `0xEE`
 fourth): only the `0xEE` entry changes.
 
-Write order: backup entries, backup header, primary entries, primary header,
-protective MBR, with a `Sync` after each step when the writer has one. Until the
-new backup is complete the primary is untouched; while the primary is rewritten
-the new backup is complete. The tests fail every write at every torn length and
-find at least one valid header and array each time. Running the plan again on
-what is left finishes the job. This relies on the order reaching the disk:
-`Apply` needs a writer with `Sync` to mean anything after a power cut.
+Write order: backup entries, backup header, primary header (naming the new
+backup, still with the old entries), primary entries, primary header,
+protective MBR, with a `Sync` after each step when the writer has one. The tests
+fail every write at every torn length and find, each time, a valid copy where
+FreeBSD looks for one. Planning again with the same size finishes the job. This
+relies on the order reaching the disk: `Apply` needs a writer with `Sync` to
+mean anything after a power cut.
 
-Refused: a bad CRC, primary and backup that differ in a way the growth of the
-disk does not explain, overlapping entries, a partition that is not last, a
-shrink, an end beyond the usable area, a plan not made by `PlanGrow`.
+Limits of an interrupted run:
+
+- While the primary entries are rewritten and until the last primary header is
+  written, only the backup is valid. Linux ignores it unless booted with `gpt`,
+  so a BIOS-booted Linux guest may find no partitions and not restart to resume:
+  finish from another system. EDK2 firmware repairs the primary by itself.
+- Resume before enlarging the disk again, or `PlanGrow` may answer
+  `ErrCorrupt`; use the system's recovery tool then.
+
+The backup area is as large as the entry array, so a table with fewer than 128
+entries keeps less than 16 KiB for it.
+
+Refused: a bad primary header; a bad or differing primary array or backup that
+neither the growth of the disk nor an interrupted run explains (a damaged old
+backup that looks like a half-written new one is rewritten from the valid
+primary); overlapping entries, a partition that is not last, a shrink, an end
+beyond the usable area, a plan not made by `PlanGrow`.
 
 On a **running FreeBSD**, GEOM refuses raw writes to a disk in use: use
 `gpart recover`, `gpart resize -i N` and `gpart commit` there. This package is

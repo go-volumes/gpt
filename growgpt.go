@@ -7,13 +7,17 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
+	"slices"
 )
 
 // Refusals specific to [PlanGrow]. Each wraps [ErrGPT].
 var (
-	// ErrCorrupt means a checksum is wrong, or the primary and the backup
-	// GPT disagree in a way that neither a larger disk nor an interrupted
-	// [Growth.Apply] explains. The system's own recovery tool is the way out.
+	// ErrCorrupt means the primary header is bad, or the primary array or the
+	// backup is bad or differs from the primary in a way that neither a larger
+	// disk nor an interrupted [Growth.Apply] explains. A damaged old backup
+	// that looks like a half-written new one (disk grown by less than the
+	// backup area, or not at all) is not refused: it is rewritten from the
+	// valid primary. The system's own recovery tool is the way out.
 	ErrCorrupt = fmt.Errorf("%w: corrupt or inconsistent GPT", ErrGPT)
 	// ErrNotLast means another partition lies after the one to grow.
 	ErrNotLast = fmt.Errorf("%w: partition is not physically last", ErrGPT)
@@ -160,16 +164,31 @@ func (g Growth) Changed() bool { return len(g.writes) > 0 }
 //
 //  1. the backup entry array, before the end of the device;
 //  2. the backup header, in the last sector;
-//  3. the primary entry array;
-//  4. the primary header, in sector 1;
-//  5. the protective MBR, in sector 0.
+//  3. the primary header, in sector 1, naming the new backup but still the
+//     old entry array;
+//  4. the primary entry array;
+//  5. the primary header again, with the new array's checksum;
+//  6. the protective MBR, in sector 0.
 //
 // If w has a Sync() error method (as *os.File does) it is called after each
 // write, so that the device cannot reorder them. Given that, and that one
 // logical sector is written entirely or not at all, an interruption at any
-// point leaves at least one valid header and array: the primary until step 3,
-// the new backup from step 2 on. Planning again with the same size then
-// completes the work.
+// point leaves at least one valid header and array, where FreeBSD looks for
+// it: the primary until step 4, the new backup from step 2 on. Planning again
+// with the same size then completes the work.
+//
+// From the start of step 4 until step 5 is done, only the backup is valid.
+// Not every system looks at it: Linux ignores the backup of a disk whose
+// primary is bad unless booted with the "gpt" option, so a BIOS-booted Linux
+// guest interrupted there may find no partitions and cannot restart to resume;
+// finish from another system. EDK2 firmware repairs the primary by itself.
+//
+// Resume before enlarging the disk again. Otherwise the new backup is no
+// longer in the last sector and [PlanGrow] may refuse with [ErrCorrupt]; the
+// system's recovery tool (gpart recover, gpt recover, sgdisk) is then needed.
+//
+// The backup area is as large as the table's entry array. A table with fewer
+// than 128 entries of 128 bytes therefore keeps less than 16 KiB.
 //
 // The caller is responsible for the disk not having changed since the plan was
 // made. A Growth that [PlanGrow] did not make is refused with [ErrPlan].
@@ -277,13 +296,13 @@ func PlanGrow(r io.ReaderAt, deviceSize int64, sectorSize, index int, newSectors
 	le.PutUint64(array[uint64(index)*uint64(sh.esize)+40:], start+newSectors-1)
 	sum := crc32.ChecksumIEEE(array[:used])
 
-	header := func(my, alt, entries uint64) []byte {
+	header := func(my, alt, entries uint64, arrayCRC uint32) []byte {
 		s := bytes.Clone(sh.sector)
 		le.PutUint64(s[24:], my)
 		le.PutUint64(s[32:], alt)
 		le.PutUint64(s[48:], newLast)
 		le.PutUint64(s[72:], entries)
-		le.PutUint32(s[88:], sum)
+		le.PutUint32(s[88:], arrayCRC)
 		le.PutUint32(s[16:], headerCRC(s, sh.size))
 		return s
 	}
@@ -295,17 +314,27 @@ func PlanGrow(r io.ReaderAt, deviceSize int64, sectorSize, index int, newSectors
 		OldSectors: old, NewSectors: newSectors,
 		OldBackupLBA: ph.alt, NewBackupLBA: newAlt, planned: true,
 	}
-	for _, w := range []struct {
+	type step struct {
 		what string
 		lba  uint64
 		data []byte
-	}{
+	}
+	steps := []step{
 		{"backup entries", newAlt - n, array},
-		{"backup header", newAlt, header(newAlt, 1, newAlt-n)},
+		{"backup header", newAlt, header(newAlt, 1, newAlt-n, sum)},
 		{"primary entries", ph.entries, array},
-		{"primary header", 1, header(1, newAlt, ph.entries)},
+		{"primary header", 1, header(1, newAlt, ph.entries, sum)},
 		{"protective MBR", 0, newMBR},
-	} {
+	}
+	// Before the primary array is touched, the still valid primary is made to
+	// name the new backup. FreeBSD looks for the backup only where the primary
+	// header says, and a disk grown by less than the backup area has already
+	// lost the old one to step 1.
+	if ph.arrayCRC != sum {
+		steps = slices.Insert(steps, 2, step{"primary header, old entries", 1,
+			header(1, newAlt, ph.entries, ph.arrayCRC)})
+	}
+	for _, w := range steps {
 		have, err := d.read(w.lba, uint64(len(w.data)/sectorSize))
 		if err != nil {
 			return none, err
@@ -336,7 +365,7 @@ func (d device) source(p *gptCopy, end uint64) (*gptCopy, error) {
 	newer := tail.valid() && tail.hdr.alt == 1 && tail.hdr.sameDisk(ph) && tail.hdr.last >= ph.last
 
 	if !p.ok {
-		// Only our own step 3 leaves a primary header describing another
+		// Only our own step 4 leaves a primary header describing another
 		// array than a newer, complete backup.
 		if newer && tail.hdr.arrayCRC != ph.arrayCRC {
 			return tail, nil
